@@ -24,16 +24,25 @@ def main():
 
             # Send response back
             udp_socket.sendto(response, source)
+            print(f"Sent response to {source}")
 
-    
-            udp_socket.sendto(response, source)
         except Exception as e:
             print(f"Error receiving data: {e}")
             break
 
-def build_response_header():
-    print("nic")
+def build_response_header(query_id):
+    # DNS response header format:
+    # ID (2 bytes), Flags (2 bytes), QDCOUNT (2 bytes), ANCOUNT (2 bytes), NSCOUNT (2 bytes), ARCOUNT (2 bytes)
     
+    flags = 0x8000  # Standard response, no error
+    qdcount = 0     # Number of questions
+    ancount = 0     # Number of answers
+    nscount = 0     # Number of authority records
+    arcount = 0     # Number of additional records
+    
+    header = struct.pack("!HHHHHH", query_id, flags, qdcount, ancount, nscount, arcount)
+    
+    return header
 
 
 if __name__ == "__main__":
