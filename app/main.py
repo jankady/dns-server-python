@@ -14,9 +14,11 @@ def main():
             buf, source = udp_socket.recvfrom(512)
     
             response = b""
-
-             # Number of questions
-            # Extract query ID (first 2 bytes)
+            print(f"Received data from {source}: {buf.hex()}")
+            
+            if len(buf) < 12:
+                print("Received buffer is too short, ignoring.")
+                continue
             query_id = struct.unpack("!H", buf[:2])[0]
 
             flags =  struct.unpack("!H", buf[2:4])[0]
@@ -34,7 +36,7 @@ def main():
 
             # Build answer section
             response += answer_section(buf)
-            
+            print("Answer built")
             # Send response back
             udp_socket.sendto(response, source)
             print(f"Sent response to {source}")
@@ -94,57 +96,102 @@ def build_flags(input_flags):
     return flags   
 
 def build_question_section(buf, offset, qd_count):
-# This function builds the question section of the DNS response.
-
     result = b""
-    for _ in range(qd_count):
-        start = offset
-        # Zpracuj QNAME (může být pointer nebo normální)
-        if buf[offset] & 0xC0 == 0xC0:
+    current_offset = offset
+    
+    try:
+        for _ in range(qd_count):
+            # Store question start position
+            question_start = current_offset
             
-            pointer_offset = ((buf[offset] & 0x3F) << 8) | buf[offset + 1]
-            # Zkopírujeme celé QNAME z původní lokace
-            while buf[pointer_offset] != 0:
-                length = buf[pointer_offset]
-                result += buf[pointer_offset:pointer_offset + length + 1]
-                pointer_offset += length + 1
-            result += b'\x00'  # Přidej ukončovací nulu
-            # Přidej QTYPE a QCLASS z aktuální pozice
-            result += buf[offset + 2:offset + 6]
-            offset += 6
-        else:
-            # Normální QNAME
-            while buf[offset] != 0:
-                offset += buf[offset] + 1
-            offset += 1  # nula
-            # QTYPE + QCLASS jsou vždy 4 byty za QNAME
-            result += buf[start:offset+4]
-            offset += 4
+            # Parse domain name
+            while True:
+                if current_offset >= len(buf):
+                    raise ValueError("Buffer overflow while parsing domain name")
+                
+                length = buf[current_offset]
+                
+                # End of domain name
+                if length == 0:
+                    current_offset += 1
+                    break
+                
+                # Compression pointer
+                if length & 0xC0 == 0xC0:
+                    current_offset += 2
+                    break
+                
+                # Regular label
+                current_offset += 1
+                if current_offset + length > len(buf):
+                    raise ValueError("Label length exceeds buffer")
+                current_offset += length
+            
+            # Add QTYPE and QCLASS
+            if current_offset + 4 > len(buf):
+                raise ValueError("Buffer overflow while parsing QTYPE/QCLASS")
+            
+            # Copy entire question section
+            section_length = current_offset - question_start + 4
+            result += buf[question_start:question_start + section_length]
+            current_offset += 4
+
+    except Exception as e:
+        print(f"Error in build_question_section: {e}")
+        return b""
+
     return result
 
 def answer_section(buf):
-    # This function would build the answer section of the DNS response.
-    # For now, it returns an empty byte string.
-    offset = 12
-    while buf[offset] != 0:
-        offset += buf[offset] + 1
-    offset += 1  # skip zero byte
+    try:
+        offset = 12
+        answers = b""
+        qd_count = struct.unpack("!H", buf[4:6])[0]
+        
+        for _ in range(qd_count):
+            qname_start = offset
+            
+            # Parse domain name
+            while offset < len(buf):
+                length = buf[offset]
+                
+                # End of domain name
+                if length == 0:
+                    offset += 1
+                    break
+                    
+                # Compression pointer
+                if length & 0xC0 == 0xC0:
+                    offset += 2
+                    break
+                    
+                # Regular label
+                offset += 1
+                if offset + length > len(buf):
+                    raise ValueError("Label length exceeds buffer")
+                offset += length
+            
+            # Parse QTYPE and QCLASS
+            if offset + 4 > len(buf):
+                raise ValueError("Buffer overflow while parsing QTYPE/QCLASS")
+                
+            qtype = struct.unpack("!H", buf[offset:offset+2])[0]
+            qclass = struct.unpack("!H", buf[offset+2:offset+4])[0]
+            offset += 4
 
-    # Získej QTYPE a QCLASS
-    qtype = struct.unpack("!H", buf[offset:offset+2])[0]
-    offset += 2
-    qclass = struct.unpack("!H", buf[offset:offset+2])[0]
-    offset += 2
+            # Build answer record
+            answers += struct.pack("!H", 0xC000 | qname_start)  # Compressed name pointer
+            answers += struct.pack("!H", qtype)
+            answers += struct.pack("!H", qclass)
+            answers += struct.pack("!I", 60)  # TTL
+            answers += struct.pack("!H", 4)   # RDLENGTH
+            answers += b'\x01\x02\x03\x04'    # RDATA (IP address)
 
-    # QNAME (pointer na otázku, RFC doporučuje použít pointer 0xC00C)
-    answer = b'\xc0\x0c'  # pointer na QNAME v otázce
-    answer += struct.pack("!H", qtype)   # TYPE (např. 1 pro A)
-    answer += struct.pack("!H", qclass)  # CLASS (např. 1 pro IN)
-    answer += struct.pack("!I", 60)      # TTL (např. 60 sekund)
-    answer += struct.pack("!H", 4)       # RDLENGTH (4 bajty pro IPv4)
-    answer += b'\x01\x02\x03\x04'        # RDATA (IP adresa 1.2.3.4)
-
-    return answer
+    except Exception as e:
+        print(f"Error in answer_section: {e}")
+        return b""
+        
+    return answers
 
 def parse_qname(buf, offset):
     labels = []
